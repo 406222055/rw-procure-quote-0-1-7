@@ -407,13 +407,20 @@ func (a *App) handleRequests(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+
+		a.mu.Lock()
+		if err := a.validateCategoryLocked(input.CategoryID); err != nil {
+			a.mu.Unlock()
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
 		now := time.Now().UTC().Format(time.RFC3339)
 		input.ID = "req-" + randomID()
 		input.Status = "quoting"
 		input.CreatedAt = now
 		input.UpdatedAt = now
 
-		a.mu.Lock()
 		a.data.Requests = append(a.data.Requests, input)
 		err := a.saveLocked()
 		result := a.snapshotLocked()
@@ -640,6 +647,20 @@ func validateRequest(req PurchaseRequest) error {
 	}
 	if strings.TrimSpace(req.Requester) == "" {
 		return errors.New("requester is required")
+	}
+	return nil
+}
+
+func (a *App) validateCategoryLocked(categoryID string) error {
+	cat := a.findCategoryLocked(categoryID)
+	if cat == nil {
+		return errors.New("品类不存在")
+	}
+	if !cat.Enabled {
+		return errors.New("品类已停用，请选择其他品类")
+	}
+	if cat.ParentID == "" {
+		return errors.New("请选择末级品类，不能选择一级品类")
 	}
 	return nil
 }
