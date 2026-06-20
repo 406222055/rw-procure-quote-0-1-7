@@ -312,6 +312,101 @@ textarea:focus {
   color: var(--muted);
 }
 
+.category-tree {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.cat-group {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.cat-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  gap: 10px;
+}
+
+.cat-row:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
+
+.cat-row.cat-root {
+  background: #f7f9fc;
+  font-weight: 700;
+}
+
+.cat-row.cat-child {
+  padding-left: 28px;
+}
+
+.cat-row.disabled {
+  opacity: 0.5;
+}
+
+.cat-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cat-name {
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cat-indent {
+  color: var(--muted);
+  margin-right: 4px;
+  font-family: monospace;
+}
+
+.cat-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cat-actions .ghost-button {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.cat-actions .ghost-button.danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.filter-bar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.filter-bar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.filter-bar select {
+  width: auto;
+  min-width: 160px;
+}
+
 .toast {
   position: fixed;
   right: 20px;

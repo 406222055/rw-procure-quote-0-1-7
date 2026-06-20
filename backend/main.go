@@ -19,9 +19,18 @@ import (
 
 const listenAddr = "127.0.0.1:8331"
 
+type Category struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	ParentID  string `json:"parentId"`
+	Enabled   bool   `json:"enabled"`
+	CreatedAt string `json:"createdAt"`
+}
+
 type PurchaseRequest struct {
 	ID           string `json:"id"`
 	ItemName     string `json:"itemName"`
+	CategoryID   string `json:"categoryId"`
 	Quantity     int    `json:"quantity"`
 	Unit         string `json:"unit"`
 	BudgetCents  int    `json:"budgetCents"`
@@ -61,9 +70,10 @@ type PurchaseOrder struct {
 }
 
 type StoreData struct {
-	Requests []PurchaseRequest `json:"requests"`
-	Quotes   []SupplierQuote   `json:"quotes"`
-	Orders   []PurchaseOrder   `json:"orders"`
+	Categories []Category        `json:"categories"`
+	Requests   []PurchaseRequest `json:"requests"`
+	Quotes     []SupplierQuote   `json:"quotes"`
+	Orders     []PurchaseOrder   `json:"orders"`
 }
 
 type App struct {
@@ -80,6 +90,8 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/overview", app.handleOverview)
+	mux.HandleFunc("/api/categories", app.handleCategories)
+	mux.HandleFunc("/api/categories/", app.handleCategoryActions)
 	mux.HandleFunc("/api/requests", app.handleRequests)
 	mux.HandleFunc("/api/requests/", app.handleRequestActions)
 	mux.Handle("/", http.FileServer(http.Dir(filepath.Join("..", "frontend"))))
@@ -139,12 +151,252 @@ func (a *App) handleOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a.snapshotLocked())
 }
 
-func (a *App) handleRequests(w http.ResponseWriter, r *http.Request) {
+func (a *App) handleCategories(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		writeJSON(w, http.StatusOK, a.snapshotLocked())
+	case http.MethodPost:
+		var input Category
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid json body")
+			return
+		}
+		if strings.TrimSpace(input.Name) == "" {
+			writeError(w, http.StatusBadRequest, "name is required")
+			return
+		}
+		if input.ParentID != "" {
+			a.mu.Lock()
+			parent := a.findCategoryLocked(input.ParentID)
+			a.mu.Unlock()
+			if parent == nil {
+				writeError(w, http.StatusBadRequest, "parent category not found")
+				return
+			}
+			if parent.ParentID != "" {
+				writeError(w, http.StatusBadRequest, "only two-level tree is allowed")
+				return
+			}
+		}
+		now := time.Now().UTC().Format(time.RFC3339)
+		input.ID = "cat-" + randomID()
+		input.Enabled = true
+		input.CreatedAt = now
+
+		a.mu.Lock()
+		a.data.Categories = append(a.data.Categories, input)
+		err := a.saveLocked()
+		result := a.snapshotLocked()
+		a.mu.Unlock()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to persist category")
+			return
+		}
+		writeJSON(w, http.StatusCreated, result)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (a *App) handleCategoryActions(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/categories/")
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) < 1 {
+		writeError(w, http.StatusNotFound, "route not found")
+		return
+	}
+	categoryID := parts[0]
+	if len(parts) == 1 {
+		switch r.Method {
+		case http.MethodPatch:
+			a.toggleCategory(w, r, categoryID)
+		case http.MethodPut:
+			a.updateCategory(w, r, categoryID)
+		case http.MethodDelete:
+			a.deleteCategory(w, r, categoryID)
+		default:
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		}
+		return
+	}
+	if len(parts) == 2 && parts[1] == "transfer" && r.Method == http.MethodPost {
+		a.transferCategory(w, r, categoryID)
+		return
+	}
+	writeError(w, http.StatusNotFound, "route not found")
+}
+
+func (a *App) toggleCategory(w http.ResponseWriter, r *http.Request, categoryID string) {
+	a.mu.Lock()
+	cat := a.findCategoryLocked(categoryID)
+	if cat == nil {
+		a.mu.Unlock()
+		writeError(w, http.StatusNotFound, "category not found")
+		return
+	}
+	cat.Enabled = !cat.Enabled
+	for i := range a.data.Categories {
+		if a.data.Categories[i].ParentID == categoryID {
+			a.data.Categories[i].Enabled = cat.Enabled
+		}
+	}
+	err := a.saveLocked()
+	result := a.snapshotLocked()
+	a.mu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to persist category")
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (a *App) updateCategory(w http.ResponseWriter, r *http.Request, categoryID string) {
+	var input Category
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if strings.TrimSpace(input.Name) == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	a.mu.Lock()
+	cat := a.findCategoryLocked(categoryID)
+	if cat == nil {
+		a.mu.Unlock()
+		writeError(w, http.StatusNotFound, "category not found")
+		return
+	}
+	cat.Name = strings.TrimSpace(input.Name)
+	err := a.saveLocked()
+	result := a.snapshotLocked()
+	a.mu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to persist category")
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (a *App) deleteCategory(w http.ResponseWriter, r *http.Request, categoryID string) {
+	a.mu.Lock()
+	cat := a.findCategoryLocked(categoryID)
+	if cat == nil {
+		a.mu.Unlock()
+		writeError(w, http.StatusNotFound, "category not found")
+		return
+	}
+	childIDs := []string{categoryID}
+	for _, c := range a.data.Categories {
+		if c.ParentID == categoryID {
+			childIDs = append(childIDs, c.ID)
+		}
+	}
+	for _, req := range a.data.Requests {
+		for _, cid := range childIDs {
+			if req.CategoryID == cid {
+				a.mu.Unlock()
+				writeError(w, http.StatusConflict, "该品类已关联询价单，请先解除关联或将询价转移到其他品类")
+				return
+			}
+		}
+	}
+	filtered := make([]Category, 0, len(a.data.Categories))
+	for _, c := range a.data.Categories {
+		if c.ID != categoryID && c.ParentID != categoryID {
+			filtered = append(filtered, c)
+		}
+	}
+	a.data.Categories = filtered
+	err := a.saveLocked()
+	result := a.snapshotLocked()
+	a.mu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to persist category")
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (a *App) transferCategory(w http.ResponseWriter, r *http.Request, fromCategoryID string) {
+	var input struct {
+		ToCategoryID string `json:"toCategoryId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body")
+		return
+	}
+	if strings.TrimSpace(input.ToCategoryID) == "" {
+		writeError(w, http.StatusBadRequest, "toCategoryId is required")
+		return
+	}
+	a.mu.Lock()
+	toCat := a.findCategoryLocked(input.ToCategoryID)
+	if toCat == nil {
+		a.mu.Unlock()
+		writeError(w, http.StatusNotFound, "target category not found")
+		return
+	}
+	if toCat.ParentID == "" {
+		a.mu.Unlock()
+		writeError(w, http.StatusBadRequest, "can only transfer to leaf categories")
+		return
+	}
+	fromChildIDs := map[string]bool{fromCategoryID: true}
+	for _, c := range a.data.Categories {
+		if c.ParentID == fromCategoryID {
+			fromChildIDs[c.ID] = true
+		}
+	}
+	for i := range a.data.Requests {
+		if fromChildIDs[a.data.Requests[i].CategoryID] {
+			a.data.Requests[i].CategoryID = input.ToCategoryID
+		}
+	}
+	err := a.saveLocked()
+	result := a.snapshotLocked()
+	a.mu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to persist transfer")
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (a *App) findCategoryLocked(id string) *Category {
+	for i := range a.data.Categories {
+		if a.data.Categories[i].ID == id {
+			return &a.data.Categories[i]
+		}
+	}
+	return nil
+}
+
+func (a *App) handleRequests(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		a.mu.Lock()
+		snapshot := a.snapshotLocked()
+		a.mu.Unlock()
+		categoryFilter := r.URL.Query().Get("categoryId")
+		if categoryFilter != "" {
+			childIDs := map[string]bool{categoryFilter: true}
+			for _, c := range snapshot.Categories {
+				if c.ParentID == categoryFilter {
+					childIDs[c.ID] = true
+				}
+			}
+			filtered := make([]PurchaseRequest, 0)
+			for _, req := range snapshot.Requests {
+				if childIDs[req.CategoryID] {
+					filtered = append(filtered, req)
+				}
+			}
+			snapshot.Requests = filtered
+		}
+		writeJSON(w, http.StatusOK, snapshot)
 	case http.MethodPost:
 		var input PurchaseRequest
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
@@ -300,9 +552,10 @@ func (a *App) createOrder(w http.ResponseWriter, r *http.Request, requestID stri
 
 func (a *App) snapshotLocked() StoreData {
 	result := StoreData{
-		Requests: append([]PurchaseRequest(nil), a.data.Requests...),
-		Quotes:   append([]SupplierQuote(nil), a.data.Quotes...),
-		Orders:   append([]PurchaseOrder(nil), a.data.Orders...),
+		Categories: append([]Category(nil), a.data.Categories...),
+		Requests:   append([]PurchaseRequest(nil), a.data.Requests...),
+		Quotes:     append([]SupplierQuote(nil), a.data.Quotes...),
+		Orders:     append([]PurchaseOrder(nil), a.data.Orders...),
 	}
 	sort.Slice(result.Requests, func(i, j int) bool {
 		return result.Requests[i].CreatedAt > result.Requests[j].CreatedAt
@@ -370,6 +623,9 @@ func validateRequest(req PurchaseRequest) error {
 	if strings.TrimSpace(req.ItemName) == "" {
 		return errors.New("itemName is required")
 	}
+	if strings.TrimSpace(req.CategoryID) == "" {
+		return errors.New("categoryId is required")
+	}
 	if req.Quantity <= 0 {
 		return errors.New("quantity must be greater than 0")
 	}
@@ -412,9 +668,17 @@ func validateQuote(quote SupplierQuote) error {
 
 func seedData() StoreData {
 	now := time.Now().UTC()
+	cats := []Category{
+		{ID: "cat-seed-equip", Name: "设备器材", ParentID: "", Enabled: true, CreatedAt: now.Add(-3 * time.Hour).Format(time.RFC3339)},
+		{ID: "cat-seed-it", Name: "IT设备", ParentID: "cat-seed-equip", Enabled: true, CreatedAt: now.Add(-3 * time.Hour).Format(time.RFC3339)},
+		{ID: "cat-seed-safety", Name: "安全防护", ParentID: "cat-seed-equip", Enabled: true, CreatedAt: now.Add(-3 * time.Hour).Format(time.RFC3339)},
+		{ID: "cat-seed-office", Name: "办公用品", ParentID: "", Enabled: true, CreatedAt: now.Add(-3 * time.Hour).Format(time.RFC3339)},
+		{ID: "cat-seed-consumable", Name: "办公耗材", ParentID: "cat-seed-office", Enabled: true, CreatedAt: now.Add(-3 * time.Hour).Format(time.RFC3339)},
+	}
 	req := PurchaseRequest{
 		ID:           "req-seed-001",
 		ItemName:     "Industrial Tablets",
+		CategoryID:   "cat-seed-it",
 		Quantity:     24,
 		Unit:         "pcs",
 		BudgetCents:  960000,
@@ -426,7 +690,8 @@ func seedData() StoreData {
 		UpdatedAt:    now.Add(-2 * time.Hour).Format(time.RFC3339),
 	}
 	return StoreData{
-		Requests: []PurchaseRequest{req},
+		Categories: cats,
+		Requests:   []PurchaseRequest{req},
 		Quotes: []SupplierQuote{
 			{
 				ID:             "quote-seed-001",
@@ -471,7 +736,7 @@ func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

@@ -14,7 +14,8 @@
           <h1>企业采购询价比价下单平台</h1>
         </div>
         <nav>
-          <button class="nav-item active" data-target="request-panel">询价申请</button>
+          <button class="nav-item active" data-target="category-panel">品类管理</button>
+          <button class="nav-item" data-target="request-panel">询价申请</button>
           <button class="nav-item" data-target="quote-panel">供应商报价</button>
           <button class="nav-item" data-target="compare-panel">比价下单</button>
         </nav>
@@ -31,6 +32,19 @@
         </header>
 
         <div class="grid">
+          <section class="panel" id="category-panel">
+            <div class="panel-title">
+              <h3>品类管理</h3>
+              <span>两级品类树，支持启停操作</span>
+            </div>
+            <form id="category-form" class="form-grid">
+              <label>品类名称<input name="catName" required placeholder="如：设备器材" /></label>
+              <label>上级品类<select name="catParentId" id="cat-parent-select"><option value="">作为一级品类</option></select></label>
+              <button class="primary-button" type="submit">添加品类</button>
+            </form>
+            <div id="category-tree" class="category-tree"></div>
+          </section>
+
           <section class="panel" id="request-panel">
             <div class="panel-title">
               <h3>新建询价单</h3>
@@ -38,6 +52,7 @@
             </div>
             <form id="request-form" class="form-grid">
               <label>采购物品<input name="itemName" value="Barcode Scanners" required /></label>
+              <label>品类<select name="categoryId" id="request-category-select" required><option value="">请选择品类</option></select></label>
               <label>数量<input name="quantity" type="number" min="1" value="18" required /></label>
               <label>单位<input name="unit" value="pcs" required /></label>
               <label>预算金额<input name="budget" type="number" min="0" step="0.01" value="7200" required /></label>
@@ -71,6 +86,9 @@
           <div class="panel-title">
             <h3>比价与采购订单</h3>
             <span>按总价推荐，仍可手动选择供应商</span>
+          </div>
+          <div class="filter-bar">
+            <label>按品类筛选<select id="filter-category"><option value="">全部品类</option></select></label>
           </div>
           <div id="request-list" class="request-list"></div>
         </section>
